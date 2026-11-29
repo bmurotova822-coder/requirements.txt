@@ -293,6 +293,7 @@ def save_description_message(message,product_id):
 @bot.message_handler(commands=["start","help"])
 def start(m):
     uid=m.from_user.id
+    if admin(uid): sessions.pop(uid,None)
     users.update_one({"_id":uid},{"$set":{"username":m.from_user.username,"first_name":m.from_user.first_name,"updated_at":now()},"$setOnInsert":{"created_at":now()}},upsert=True)
     u=users.find_one({"_id":uid})
     if not u or not u.get("lang"):
@@ -302,13 +303,20 @@ def start(m):
     bot.send_message(m.chat.id,tr(uid,"menu"),reply_markup=main_kb(uid))
 @bot.message_handler(commands=["admin"])
 def admin_cmd(m):
-    if admin(m.from_user.id): admin_panel(m.chat.id)
+    if admin(m.from_user.id):
+        sessions.pop(m.from_user.id,None)
+        admin_panel(m.chat.id)
     else: bot.reply_to(m,"Bu bo‘lim faqat egasi/admin uchun.")
 @bot.message_handler(commands=["cancel"])
 def cancel(m): sessions.pop(m.from_user.id,None); bot.send_message(m.chat.id,tr(m.from_user.id,"menu"),reply_markup=main_kb(m.from_user.id))
 @bot.message_handler(content_types=["text"])
 def text_handler(m):
     uid=m.from_user.id; val=(m.text or "").strip(); state=sessions.get(uid)
+    # Opening the admin panel always cancels any unfinished admin input step.
+    if admin(uid) and val in (tr(uid,"admin"),"⚙️ Admin panel"):
+        sessions.pop(uid,None)
+        admin_panel(m.chat.id)
+        return
     # Admins may also buy products. Their quantity input belongs to the shopper
     # flow, not the admin wizard; don't consume it as an admin-panel response.
     if state and admin(uid) and state.get("step")=="broadcast_input":
@@ -330,7 +338,6 @@ def text_handler(m):
                 account_output=("\n\n"+"\n\n".join(account_text(uid,o["product_id"],a,i+1,len(account_details)) for i,a in enumerate(account_details))) if account_details else ("\n"+"\n".join(f"<code>{esc(a,400)}</code>" for a in o.get("accounts",[])) if o.get("accounts") else "")
                 out.append(f"• {tr(uid,'order_product')}: <b>{esc(o['product_id'])}</b>\n{tr(uid,'order_quantity')}: {o['quantity']}\n{tr(uid,'order_status')}: <b>{esc(order_status_text(uid,o.get('status')))}</b> · {stamp}"+account_output)
             bot.send_message(m.chat.id,"<b>"+tr(uid,"orders_title")+"</b>\n\n"+"\n\n".join(out))
-    elif val in (tr(uid,"admin"),"⚙️ Admin panel") and admin(uid): admin_panel(m.chat.id)
     elif state and state.get("step")=="quantity":
         if not val.isdigit() or not 1<=int(val)<=50: bot.send_message(m.chat.id,tr(uid,"quantity_invalid")); return
         state["quantity"]=int(val); sessions.update(uid,{"quantity":int(val)}); kb=types.InlineKeyboardMarkup(); kb.row(inline_btn(tr(uid,"yes"),callback_data="confirm:yes"),inline_btn(tr(uid,"no"),callback_data="confirm:no"))
@@ -391,8 +398,8 @@ def admin_text(m,s):
         if val=="/skip": products.update_one({"_id":s["product"]},{"$set":{"video_file_id":None}},upsert=True); sessions.pop(uid,None); return
         bot.send_message(m.chat.id,"Video fayl yuboring yoki /skip."); return
     if step=="description":
-        save_description_message(m,s["product"])
         sessions.pop(uid,None)
+        save_description_message(m,s["product"])
         bot.send_message(m.chat.id,"✅ Tavsif saqlandi.")
         return
     if step=="sub":
@@ -462,8 +469,8 @@ def media(m):
         products.update_one({"_id":s["product"]},{"$set":{"video_file_id":m.video.file_id}},upsert=True); sessions.pop(m.from_user.id,None); bot.reply_to(m,"Video обзор saqlandi.")
         return
     if s and admin(m.from_user.id) and s.get("step")=="description":
-        save_description_message(m,s["product"])
         sessions.pop(m.from_user.id,None)
+        save_description_message(m,s["product"])
         bot.reply_to(m,"✅ Tavsif saqlandi.")
 @bot.callback_query_handler(func=lambda c:True)
 def callbacks(c):
@@ -559,6 +566,8 @@ def callbacks(c):
     if data.startswith("adm:"):
         if not admin(uid):return
         _,action,*args=data.split(":")
+        if not (action=="broadcast" and args==["send"]):
+            sessions.pop(uid,None)
         if action=="broadcast":
             if args and args[0]=="cancel":
                 sessions.pop(uid,None); bot.send_message(chat,"Tarqatish bekor qilindi."); return
